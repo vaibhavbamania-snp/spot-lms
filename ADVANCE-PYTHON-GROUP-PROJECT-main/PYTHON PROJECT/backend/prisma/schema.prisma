@@ -1,0 +1,636 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// =============================================================================
+// Enums
+// =============================================================================
+
+enum UserRole {
+  STUDENT
+  TEACHER
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  PENDING_VERIFICATION
+  REJECTED
+  SUSPENDED
+}
+
+enum VerificationDocType {
+  GOVERNMENT_ID
+  FACULTY_ID
+  APPOINTMENT_LETTER
+}
+
+enum ClassStatus {
+  SCHEDULED
+  LIVE
+  ENDED
+}
+
+enum ViolationType {
+  TAB_SWITCH
+  WINDOW_BLUR
+  FULLSCREEN_EXIT
+  WINDOW_MINIMIZE
+  WINDOW_RESIZE
+  COPY_ATTEMPT
+  PASTE_ATTEMPT
+  RIGHT_CLICK
+  TEXT_SELECT
+  DEVTOOLS_OPEN
+  ABUSIVE_LANGUAGE
+  SPAM
+  REPEATED_MESSAGE
+  EXCESSIVE_CAPS
+}
+
+enum NotificationType {
+  ASSIGNMENT
+  QUIZ
+  ATTENDANCE
+  WARNING
+  MESSAGE
+  ANNOUNCEMENT
+  SYSTEM
+}
+
+enum StorageProvider {
+  LOCAL
+  S3
+  CLOUDINARY
+}
+
+enum ResourceType {
+  PDF
+  VIDEO
+  DOCUMENT
+  IMAGE
+  LINK
+}
+
+// =============================================================================
+// Core Identity & Auth Tables
+// =============================================================================
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  passwordHash String
+  fullName     String
+  phoneNumber  String?
+  avatarUrl    String?
+  role         UserRole
+  status       AccountStatus @default(ACTIVE)
+  permissions  String[]      @default([])
+  lastLoginAt  DateTime?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  studentProfile Student?
+  teacherProfile Teacher?
+  adminProfile   Admin?
+
+  sessions              Session[]
+  refreshTokens         RefreshToken[]
+  sentMessages          Message[]
+  notifications         Notification[]
+  auditLogsAsActor      AuditLog[]     @relation("AuditActor")
+  warningsIssued        Warning[]      @relation("WarningIssuedBy")
+  warningsReceived      Warning[]      @relation("WarningUser")
+  uploadedAttachments   FileAsset[]
+
+  @@index([role, status])
+  @@index([email])
+}
+
+model Student {
+  id           String   @id @default(cuid())
+  userId       String   @unique
+  rollNumber   String   @unique
+  courseId     String?
+  semester     Int      @default(1)
+  batchYear    Int      @default(2025)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user        User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course      Course?      @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  enrollments Enrollment[]
+  attendances Attendance[]
+  submissions Submission[]
+  quizResults QuizResult[]
+  pollVotes   PollVote[]
+
+  @@index([rollNumber])
+  @@index([courseId])
+}
+
+model Teacher {
+  id              String        @id @default(cuid())
+  userId          String        @unique
+  employeeId      String        @unique
+  department      String
+  verificationStatus AccountStatus @default(PENDING_VERIFICATION)
+  rejectionReason String?
+  verifiedAt      DateTime?
+  verifiedById    String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user                  User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verificationDocuments VerificationDocument[]
+  subjects              Subject[]
+  classes               ClassSession[]
+  assignments           Assignment[]
+  quizzes               Quiz[]
+
+  @@index([employeeId])
+  @@index([verificationStatus])
+}
+
+model Admin {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  title       String   @default("System Administrator")
+  isSuperAdmin Boolean @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationDocument {
+  id          String              @id @default(cuid())
+  teacherId   String
+  docType     VerificationDocType
+  fileAssetId String
+  reviewNote  String?
+  reviewedAt  DateTime?
+  createdAt   DateTime            @default(now())
+
+  teacher   Teacher   @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  fileAsset FileAsset @relation(fields: [fileAssetId], references: [id], onDelete: Restrict)
+
+  @@unique([teacherId, docType])
+  @@index([teacherId])
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  refreshTokens RefreshToken[]
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+model RefreshToken {
+  id        String    @id @default(cuid())
+  userId    String
+  sessionId String?
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session Session? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// =============================================================================
+// Storage Asset Metadata
+// =============================================================================
+
+model FileAsset {
+  id           String          @id @default(cuid())
+  uploaderId   String
+  originalName String
+  storageKey   String          @unique
+  mimeType     String
+  sizeBytes    Int
+  provider     StorageProvider @default(LOCAL)
+  publicUrl    String?
+  isPrivate    Boolean         @default(true)
+  scanStatus   String          @default("CLEAN") // CLEAN, SKIPPED, QUARANTINED
+  createdAt    DateTime        @default(now())
+
+  uploader              User                   @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+  verificationDocuments VerificationDocument[]
+  assignmentAttachments AssignmentAttachment[]
+  submissions           Submission[]
+  sharedInClasses       ClassSharedFile[]
+
+  @@index([uploaderId])
+  @@index([isPrivate])
+}
+
+// =============================================================================
+// Academic Structure
+// =============================================================================
+
+model Course {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?
+  department  String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  students    Student[]
+  subjects    Subject[]
+  enrollments Enrollment[]
+
+  @@index([code])
+}
+
+model Subject {
+  id          String   @id @default(cuid())
+  code        String   @unique
+  name        String
+  description String?
+  courseId    String
+  teacherId   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  course      Course         @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  teacher     Teacher?       @relation(fields: [teacherId], references: [id], onDelete: SetNull)
+  classes     ClassSession[]
+  assignments Assignment[]
+  quizzes     Quiz[]
+
+  @@index([courseId])
+  @@index([teacherId])
+}
+
+model Enrollment {
+  id         String   @id @default(cuid())
+  studentId  String
+  courseId   String
+  enrolledAt DateTime @default(now())
+
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  course  Course  @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@unique([studentId, courseId])
+  @@index([courseId])
+}
+
+// =============================================================================
+// Live Classroom, Video & Attendance
+// =============================================================================
+
+model ClassSession {
+  id                   String      @id @default(cuid())
+  roomCode             String      @unique
+  title                String
+  description          String?
+  subjectId            String
+  teacherId            String
+  status               ClassStatus @default(SCHEDULED)
+  scheduledStart       DateTime
+  scheduledEnd         DateTime
+  actualStart          DateTime?
+  actualEnd            DateTime?
+
+  // Assigned lecture video
+  currentVideoUrl      String?
+  currentVideoTitle    String?
+  currentVideoType     String?     @default("html5")
+  videoEnabled         Boolean     @default(true)
+  videoAvailableUntil  DateTime?
+
+  // Classroom host controls
+  isRoomLocked         Boolean     @default(false)
+  chatLocked           Boolean     @default(false)
+  requireFullscreen    Boolean     @default(false)
+  strictProctoring     Boolean     @default(true)
+  activeQuizId         String?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  subject     Subject           @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  teacher     Teacher           @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  attendances Attendance[]
+  messages    Message[]
+  warnings    Warning[]
+  polls       Poll[]
+  sharedFiles ClassSharedFile[]
+
+  @@index([subjectId])
+  @@index([teacherId])
+  @@index([status, scheduledStart])
+}
+
+model ClassSharedFile {
+  id          String   @id @default(cuid())
+  classId     String
+  fileAssetId String
+  title       String
+  createdAt   DateTime @default(now())
+
+  classSession ClassSession @relation(fields: [classId], references: [id], onDelete: Cascade)
+  fileAsset    FileAsset    @relation(fields: [fileAssetId], references: [id], onDelete: Cascade)
+
+  @@index([classId])
+}
+
+model Attendance {
+  id                  String    @id @default(cuid())
+  classId             String
+  studentId           String
+  joinTime            DateTime  @default(now())
+  leaveTime           DateTime?
+  durationSeconds     Int       @default(0)
+  focusPercentage     Float     @default(100)
+  watchPercentage     Float     @default(0)
+  watchedSeconds      Float     @default(0)
+  videoTotalSeconds   Float     @default(0)
+  watchedRangesJson   String    @default("[]")
+  seekCount           Int       @default(0)
+  tabSwitchCount      Int       @default(0)
+  windowBlurCount     Int       @default(0)
+  awayDurationSeconds Float     @default(0)
+  warningCount        Int       @default(0)
+  strikes             Int       @default(0)
+  isMuted             Boolean   @default(false)
+  quizCompleted       Boolean   @default(false)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  classSession ClassSession @relation(fields: [classId], references: [id], onDelete: Cascade)
+  student      Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([classId, studentId])
+  @@index([studentId])
+  @@index([classId])
+}
+
+// =============================================================================
+// Assignments & Submissions
+// =============================================================================
+
+model Assignment {
+  id          String    @id @default(cuid())
+  subjectId   String
+  teacherId   String
+  title       String
+  description String
+  dueAt       DateTime
+  publishAt   DateTime  @default(now())
+  maxMarks    Float     @default(100)
+  isPublished Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  subject     Subject                @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  teacher     Teacher                @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  attachments AssignmentAttachment[]
+  submissions Submission[]
+
+  @@index([subjectId, dueAt])
+  @@index([teacherId])
+}
+
+model AssignmentAttachment {
+  id           String       @id @default(cuid())
+  assignmentId String
+  fileAssetId  String?
+  resourceType ResourceType
+  title        String
+  externalUrl  String?
+  createdAt    DateTime     @default(now())
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  fileAsset  FileAsset? @relation(fields: [fileAssetId], references: [id], onDelete: SetNull)
+
+  @@index([assignmentId])
+}
+
+model Submission {
+  id           String    @id @default(cuid())
+  assignmentId String
+  studentId    String
+  fileAssetId  String?
+  textContent  String?
+  marks        Float?
+  feedback     String?
+  feedbackFileUrl String?
+  gradedAt     DateTime?
+  submittedAt  DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  assignment Assignment @relation(fields: [assignmentId], references: [id], onDelete: Cascade)
+  student    Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  fileAsset  FileAsset? @relation(fields: [fileAssetId], references: [id], onDelete: SetNull)
+
+  @@unique([assignmentId, studentId])
+  @@index([studentId])
+  @@index([assignmentId])
+}
+
+// =============================================================================
+// Secure Proctored Quiz System
+// =============================================================================
+
+model Quiz {
+  id               String    @id @default(cuid())
+  subjectId        String
+  teacherId        String
+  title            String
+  description      String
+  timeLimitMinutes Int       @default(15)
+  maxViolations    Int       @default(3)
+  requireFullscreen Boolean  @default(true)
+  preventCopyPaste Boolean   @default(true)
+  isPublished      Boolean   @default(false)
+  availableFrom    DateTime?
+  availableUntil   DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  subject   Subject      @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  teacher   Teacher      @relation(fields: [teacherId], references: [id], onDelete: Cascade)
+  questions Question[]
+  results   QuizResult[]
+  warnings  Warning[]
+
+  @@index([subjectId])
+  @@index([teacherId])
+}
+
+model Question {
+  id                 String   @id @default(cuid())
+  quizId             String
+  prompt             String
+  options            String[]
+  correctOptionIndex Int
+  points             Float    @default(10)
+  orderIndex         Int      @default(0)
+  createdAt          DateTime @default(now())
+
+  quiz Quiz @relation(fields: [quizId], references: [id], onDelete: Cascade)
+
+  @@index([quizId, orderIndex])
+}
+
+model QuizResult {
+  id                String    @id @default(cuid())
+  quizId            String
+  studentId         String
+  answersJson       String
+  score             Float     @default(0)
+  totalPossible     Float     @default(0)
+  violationCount    Int       @default(0)
+  autoSubmitted     Boolean   @default(false)
+  startedAt         DateTime  @default(now())
+  submittedAt       DateTime?
+  timeTakenSeconds  Int       @default(0)
+
+  quiz       Quiz      @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  student    Student   @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  violations Warning[]
+
+  @@unique([quizId, studentId])
+  @@index([studentId])
+  @@index([quizId])
+}
+
+// =============================================================================
+// Chat, Polls, Moderation, Warnings, Notifications & Audit Logs
+// =============================================================================
+
+model Message {
+  id              String    @id @default(cuid())
+  classId         String
+  senderId        String
+  rawContent      String
+  filteredContent String
+  isAnnouncement  Boolean   @default(false)
+  isPinned        Boolean   @default(false)
+  isFlagged       Boolean   @default(false)
+  flagReason      String?
+  isDeleted       Boolean   @default(false)
+  isEdited        Boolean   @default(false)
+  replyToId       String?
+  mentions        String[]  @default([])
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  classSession ClassSession @relation(fields: [classId], references: [id], onDelete: Cascade)
+  sender       User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  replyTo      Message?     @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies      Message[]    @relation("MessageReplies")
+
+  @@index([classId, createdAt])
+  @@index([classId, isPinned])
+  @@index([senderId])
+}
+
+model Poll {
+  id        String     @id @default(cuid())
+  classId   String
+  question  String
+  options   String[]
+  isActive  Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  closedAt  DateTime?
+
+  classSession ClassSession @relation(fields: [classId], references: [id], onDelete: Cascade)
+  votes        PollVote[]
+
+  @@index([classId, isActive])
+}
+
+model PollVote {
+  id          String   @id @default(cuid())
+  pollId      String
+  studentId   String
+  optionIndex Int
+  createdAt   DateTime @default(now())
+
+  poll    Poll    @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  student Student @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@unique([pollId, studentId])
+}
+
+model Warning {
+  id              String        @id @default(cuid())
+  userId          String
+  issuedById      String?
+  classId         String?
+  quizId          String?
+  quizResultId    String?
+  violationType   ViolationType
+  severity        String        @default("MEDIUM") // LOW, MEDIUM, HIGH, CRITICAL
+  details         String
+  durationSeconds Float         @default(0)
+  metadataJson    String?
+  createdAt       DateTime      @default(now())
+
+  user         User          @relation("WarningUser", fields: [userId], references: [id], onDelete: Cascade)
+  issuedBy     User?         @relation("WarningIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  classSession ClassSession? @relation(fields: [classId], references: [id], onDelete: SetNull)
+  quiz         Quiz?         @relation(fields: [quizId], references: [id], onDelete: SetNull)
+  quizResult   QuizResult?   @relation(fields: [quizResultId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([classId, createdAt])
+  @@index([quizId, createdAt])
+  @@index([violationType])
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String
+  linkUrl   String?
+  isRead    Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorId     String?
+  actorRole   String?
+  action      String
+  entityType  String
+  entityId    String?
+  detailsJson String?
+  ipAddress   String?
+  createdAt   DateTime @default(now())
+
+  actor User? @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([actorId])
+  @@index([action])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}

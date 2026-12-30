@@ -1,0 +1,29 @@
+{
+  "name": "spot-lms-monorepo",
+  "version": "3.0.0",
+  "private": true,
+  "description": "SPOT Production Learning Management System — Next.js, Express, TypeScript, Prisma, PostgreSQL, Socket.IO, WebRTC",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev:backend": "npm --workspace=backend run dev",
+    "dev:frontend": "npm --workspace=frontend run dev",
+    "build:backend": "npm --workspace=backend run build",
+    "build:frontend": "npm --workspace=frontend run build",
+    "build": "npm run build:backend && npm run build:frontend",
+    "typecheck": "npm --workspace=backend run typecheck && npm --workspace=frontend run typecheck",
+    "lint": "npm --workspace=frontend run lint",
+    "db:generate": "npm --workspace=backend run prisma:generate",
+    "db:migrate": "npm --workspace=backend run prisma:migrate",
+    "db:seed": "npm --workspace=backend run prisma:seed",
+    "docker:up": "docker compose up --build -d",
+    "docker:up:ml": "docker compose --profile ml up --build -d",
+    "docker:down": "docker compose down"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "npm": ">=10.0.0"
+  }
+}
